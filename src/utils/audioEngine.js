@@ -295,7 +295,7 @@ class AudioEngine {
     }
   }
 
-  // Sharp ice stress crack before shattering
+  // Thick ice stress crack + deep glacial creak before shattering
   playIceCrack(intensity = 0.85) {
     try {
       this.init();
@@ -303,37 +303,44 @@ class AudioEngine {
       const now = this.ctx.currentTime;
 
       if (this.noiseBuffer) {
-        [0, 0.022].forEach((offset, i) => {
+        [0, 0.028, 0.055].forEach((offset, i) => {
           const src = this.ctx.createBufferSource();
           src.buffer = this.noiseBuffer;
           const bp = this.ctx.createBiquadFilter();
           bp.type = 'bandpass';
-          bp.frequency.setValueAtTime(i === 0 ? 2300 + Math.random() * 700 : 4400 + Math.random() * 900, now + offset);
-          bp.Q.setValueAtTime(3.2, now + offset);
+          bp.frequency.setValueAtTime(
+            i === 0 ? 1100 + Math.random() * 450 : i === 1 ? 2100 + Math.random() * 600 : 3200 + Math.random() * 700,
+            now + offset
+          );
+          bp.Q.setValueAtTime(2.6, now + offset);
 
           const gain = this.ctx.createGain();
-          gain.gain.setValueAtTime((i === 0 ? 0.38 : 0.24) * intensity, now + offset);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.055);
+          gain.gain.setValueAtTime((i === 0 ? 0.42 : i === 1 ? 0.28 : 0.18) * intensity, now + offset);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.075);
 
           src.connect(bp);
           bp.connect(gain);
           gain.connect(this.sfxGain);
-          src.start(now + offset, Math.random() * 0.5, 0.07);
+          src.start(now + offset, Math.random() * 0.4, 0.09);
         });
       }
 
-      // Stress fracture groan
+      // Deep thick-ice tension creak / groan
       const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
       const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(290 + Math.random() * 90, now);
-      osc.frequency.exponentialRampToValueAtTime(110, now + 0.065);
-      gain.gain.setValueAtTime(0.14 * intensity, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-      osc.connect(gain);
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(185 + Math.random() * 65, now);
+      osc.frequency.exponentialRampToValueAtTime(58, now + 0.14);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(480, now);
+      gain.gain.setValueAtTime(0.2 * intensity, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      osc.connect(filter);
+      filter.connect(gain);
       gain.connect(this.sfxGain);
       osc.start(now);
-      osc.stop(now + 0.08);
+      osc.stop(now + 0.16);
 
       return true;
     } catch {
@@ -341,73 +348,74 @@ class AudioEngine {
     }
   }
 
-  // Heavy realistic ice sheet shatter + cascading shard chimes
+  // Heavy thick-ice slab shatter + chunky falling ice impacts
   playIceShatter() {
     try {
       this.init();
       if (!this.ctx || this.ctx.state !== 'running' || !this.sfxGain) return false;
       const now = this.ctx.currentTime;
 
-      // 1. Heavy ice slab break impact
+      // 1. Deep heavy slab fracture impact thud
       const thud = this.ctx.createOscillator();
       const thudGain = this.ctx.createGain();
       thud.type = 'sine';
-      thud.frequency.setValueAtTime(135, now);
-      thud.frequency.exponentialRampToValueAtTime(34, now + 0.24);
-      thudGain.gain.setValueAtTime(0.45, now);
-      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      thud.frequency.setValueAtTime(108, now);
+      thud.frequency.exponentialRampToValueAtTime(27, now + 0.32);
+      thudGain.gain.setValueAtTime(0.55, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
       thud.connect(thudGain);
       thudGain.connect(this.sfxGain);
       thud.start(now);
-      thud.stop(now + 0.28);
+      thud.stop(now + 0.36);
 
-      // 2. Layered ice crunch + brittle fracture noise
+      // 2. Heavy multi-band thick-ice crunch + fracture snap
       if (this.noiseBuffer) {
-        // Crunch body
+        // Deep gritty ice crunch body
         const crunch = this.ctx.createBufferSource();
         crunch.buffer = this.noiseBuffer;
         const crunchFilter = this.ctx.createBiquadFilter();
         crunchFilter.type = 'bandpass';
-        crunchFilter.frequency.setValueAtTime(820, now);
-        crunchFilter.Q.setValueAtTime(0.85, now);
+        crunchFilter.frequency.setValueAtTime(580, now);
+        crunchFilter.Q.setValueAtTime(0.75, now);
         const crunchGain = this.ctx.createGain();
-        crunchGain.gain.setValueAtTime(0.46, now);
-        crunchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+        crunchGain.gain.setValueAtTime(0.54, now);
+        crunchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
         crunch.connect(crunchFilter);
         crunchFilter.connect(crunchGain);
         crunchGain.connect(this.sfxGain);
-        crunch.start(now, 0, 0.36);
+        crunch.start(now, 0, 0.45);
 
-        // High razor-sharp shatter burst
-        const burst = this.ctx.createBufferSource();
-        burst.buffer = this.noiseBuffer;
-        const hp = this.ctx.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.setValueAtTime(2200, now);
-        const burstGain = this.ctx.createGain();
-        burstGain.gain.setValueAtTime(0.4, now);
-        burstGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-        burst.connect(hp);
-        hp.connect(burstGain);
-        burstGain.connect(this.sfxGain);
-        burst.start(now, 0.1, 0.42);
+        // Mid-high crystalline snap (rich ice break without thin glass hiss)
+        const snap = this.ctx.createBufferSource();
+        snap.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1750, now);
+        bp.Q.setValueAtTime(0.9, now);
+        const snapGain = this.ctx.createGain();
+        snapGain.gain.setValueAtTime(0.36, now);
+        snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+        snap.connect(bp);
+        bp.connect(snapGain);
+        snapGain.connect(this.sfxGain);
+        snap.start(now, 0.1, 0.38);
       }
 
-      // 3. Cascading ice shard tinkles as pieces fall and scatter
-      for (let i = 0; i < 14; i++) {
-        const delay = 0.015 + i * 0.036 + Math.random() * 0.03;
-        const baseFreq = 1950 + Math.random() * 4400;
-        const decay = 0.045 + Math.random() * 0.065;
-        const vol = Math.max(0.025, (0.14 - i * 0.008));
+      // 3. Heavy tumbling thick-ice chunk clunks & secondary brittle knocks
+      for (let i = 0; i < 12; i++) {
+        const delay = 0.02 + i * 0.045 + Math.random() * 0.035;
+        const baseFreq = 680 + Math.random() * 1850;
+        const decay = 0.05 + Math.random() * 0.07;
+        const vol = Math.max(0.03, 0.16 - i * 0.01);
 
         const osc1 = this.ctx.createOscillator();
         const osc2 = this.ctx.createOscillator();
         const g = this.ctx.createGain();
 
-        osc1.type = 'sine';
-        osc2.type = 'triangle';
+        osc1.type = 'triangle';
+        osc2.type = 'sine';
         osc1.frequency.setValueAtTime(baseFreq, now + delay);
-        osc2.frequency.setValueAtTime(baseFreq * 1.47, now + delay); // Inharmonic crystal clang
+        osc2.frequency.setValueAtTime(baseFreq * 1.38, now + delay);
 
         g.gain.setValueAtTime(vol, now + delay);
         g.gain.exponentialRampToValueAtTime(0.001, now + delay + decay);
