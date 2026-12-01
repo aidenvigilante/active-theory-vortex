@@ -2,171 +2,101 @@ import React, { useEffect, useRef, useState } from 'react';
 import { audioEngine } from '../utils/audioEngine';
 
 const FREEZE_DURATION_MS = 3000;
-const SHATTER_DURATION_MS = 1800;
+const SHATTER_TOTAL_MS = 1850;
 
-// Ensure clockwise winding in screen coordinates (+y down) for accurate 3D side-wall backface culling
-function ensureClockwise(poly) {
-  let crossSum = 0;
+function clipPolygonByHalfPlane(poly, px, py, nx, ny) {
+  if (poly.length === 0) return [];
+  const out = [];
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i];
     const b = poly[(i + 1) % poly.length];
-    crossSum += a.x * b.y - b.x * a.y;
-  }
-  if (crossSum < 0) poly.reverse();
-  return poly;
-}
-
-// Build canonical jagged ice-fracture sub-vertices shared cleanly by neighboring shards
-function getSharedJaggedEdge(vA, vB, edgeCache, onBorder, jitterMag = 11) {
-  const forward = vA.id < vB.id;
-  const key = forward ? `${vA.id}_${vB.id}` : `${vB.id}_${vA.id}`;
-  let mids = edgeCache.get(key);
-
-  if (!mids) {
-    if (onBorder) {
-      mids = [];
-    } else {
-      const start = forward ? vA : vB;
-      const end = forward ? vB : vA;
-      const dx = end.x - start.x;
-      const dy = end.y - start.y;
-      const len = Math.hypot(dx, dy);
-
-      if (len < 38) {
-        mids = [];
-      } else {
-        const nx = -dy / len;
-        const ny = dx / len;
-        const j1 = (Math.random() - 0.5) * jitterMag * 2;
-        const j2 = (Math.random() - 0.5) * jitterMag * 2;
-        mids = [
-          {
-            x: start.x + dx * 0.34 + nx * j1,
-            y: start.y + dy * 0.34 + ny * j1,
-          },
-          {
-            x: start.x + dx * 0.68 + nx * j2,
-            y: start.y + dy * 0.68 + ny * j2,
-          },
-        ];
+    const da = (a.x - px) * nx + (a.y - py) * ny;
+    const db = (b.x - px) * nx + (b.y - py) * ny;
+    if (da <= 0) {
+      out.push(a);
+      if (db > 0) {
+        const t = da / (da - db);
+        out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
       }
-    }
-    edgeCache.set(key, mids);
-  }
-
-  return forward ? mids : [...mids].reverse();
-}
-
-function buildPolygonFromCorners(corners, edgeCache, width, height) {
-  const pts = [];
-  for (let i = 0; i < corners.length; i++) {
-    const a = corners[i];
-    const b = corners[(i + 1) % corners.length];
-    pts.push({ x: a.x, y: a.y });
-
-    const onBorder =
-      (a.x <= 1 && b.x <= 1) ||
-      (a.x >= width - 1 && b.x >= width - 1) ||
-      (a.y <= 1 && b.y <= 1) ||
-      (a.y >= height - 1 && b.y >= height - 1);
-
-    const mids = getSharedJaggedEdge(a, b, edgeCache, onBorder);
-    for (let m = 0; m < mids.length; m++) {
-      pts.push(mids[m]);
+    } else if (db <= 0) {
+      const t = da / (da - db);
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
     }
   }
-  return ensureClockwise(pts);
+  return out;
 }
 
-// Generate realistic thick-ice cleavage fractures with oblique depth walls, spall chips, and spiderweb cross-links
-function generateThickCrack(startX, startY, angle, length, segments, thresholdBase, crackList, spallList, depthBias = 1) {
-  let x = startX;
-  let y = startY;
-  const pts = [{ x, y, w: 10 + Math.random() * 6 }];
-  const stepLen = length / segments;
-  let curAngle = angle;
-
-  for (let i = 1; i <= segments; i++) {
-    curAngle += (Math.random() - 0.5) * 0.58;
-    x += Math.cos(curAngle) * stepLen;
-    y += Math.sin(curAngle) * stepLen;
-    const taper = Math.max(0.22, 1 - (i / (segments + 1)) * 0.8);
-    pts.push({ x, y, w: (8 + Math.random() * 6) * taper });
-
-    // Conchoidal ice spall chips wedged along sharp bends
-    if (i < segments && Math.random() < 0.72) {
-      const side = Math.random() < 0.5 ? 1 : -1;
-      const spallAngle = curAngle + side * (0.45 + Math.random() * 0.85);
-      const spallLen = (7 + Math.random() * 14) * taper;
-      const spread = 0.35 + Math.random() * 0.35;
-      spallList.push({
-        threshold: Math.min(0.92, thresholdBase + (i / segments) * 0.32),
-        pts: [
-          { x, y },
-          {
-            x: x + Math.cos(spallAngle - spread) * spallLen,
-            y: y + Math.sin(spallAngle - spread) * spallLen,
-          },
-          {
-            x: x + Math.cos(spallAngle + spread) * (spallLen * 0.8),
-            y: y + Math.sin(spallAngle + spread) * (spallLen * 0.8),
-          },
-        ],
-      });
-    }
-
-    // Secondary jagged ice forks
-    if (segments >= 4 && i > 1 && i < segments && Math.random() < 0.45) {
-      generateThickCrack(
-        x,
-        y,
-        curAngle + (Math.random() < 0.5 ? 1 : -1) * (0.5 + Math.random() * 0.65),
-        length * 0.5,
-        Math.max(2, Math.floor(segments * 0.55)),
-        Math.min(0.9, thresholdBase + 0.14),
-        crackList,
-        spallList,
-        depthBias * 0.85
-      );
-    }
+function signedArea2D(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % pts.length];
+    a += p1.x * p2.y - p2.x * p1.y;
   }
-
-  // Oblique internal depth direction simulating looking through a thick frozen slab
-  const slabAngle = curAngle + (depthBias > 0 ? 1.15 : -1.15);
-  crackList.push({
-    pts,
-    threshold: thresholdBase,
-    rimWidth: 1.4 + Math.random() * 1.4,
-    depthDx: Math.cos(slabAngle),
-    depthDy: Math.sin(slabAngle),
-  });
+  return a;
 }
 
-// Synthesizes a realistic glacier-teal ice slab surrounded by ragged white hoarfrost needles
+function rotate3D(x, y, z, rx, ry, rz) {
+  const crx = Math.cos(rx);
+  const srx = Math.sin(rx);
+  const y1 = y * crx - z * srx;
+  const z1 = y * srx + z * crx;
+
+  const cry = Math.cos(ry);
+  const sry = Math.sin(ry);
+  const x2 = x * cry + z1 * sry;
+  const z2 = -x * sry + z1 * cry;
+
+  const crz = Math.cos(rz);
+  const srz = Math.sin(rz);
+  const x3 = x2 * crz - y1 * srz;
+  const y3 = x2 * srz + y1 * crz;
+
+  return { x: x3, y: y3, z: z2 };
+}
+
+function faceNormal3D(p0, p1, p2) {
+  const ux = p1.x - p0.x;
+  const uy = p1.y - p0.y;
+  const uz = p1.z - p0.z;
+  const vx = p2.x - p0.x;
+  const vy = p2.y - p0.y;
+  const vz = p2.z - p0.z;
+  // Cross product u x v (in screen+z coord system for clockwise winding from front: points outward)
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  return { x: nx / len, y: ny / len, z: nz / len };
+}
+
+// Synthesizes a realistic frosted glacier-teal ice wall texture with organic frost mottling & edge hoarfrost needles
 function createRealIceTexture(width, height) {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
   const texCanvas = document.createElement('canvas');
-  texCanvas.width = Math.max(1, Math.floor(width));
-  texCanvas.height = Math.max(1, Math.floor(height));
+  texCanvas.width = w;
+  texCanvas.height = h;
   const tctx = texCanvas.getContext('2d');
   if (!tctx) return texCanvas;
 
-  // 1. Base glacier teal-blue translucent radial coat
+  // 1. Deep frosted arctic glacier base (brighter icy aqua center -> deeper cold teal-slate perimeter)
   const baseGrad = tctx.createRadialGradient(
-    width * 0.5,
-    height * 0.5,
-    Math.min(width, height) * 0.12,
-    width * 0.5,
-    height * 0.5,
-    Math.max(width, height) * 0.72
+    w * 0.5,
+    h * 0.5,
+    Math.min(w, h) * 0.08,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.75
   );
-  baseGrad.addColorStop(0, 'rgba(62, 148, 174, 0.58)');
-  baseGrad.addColorStop(0.5, 'rgba(54, 134, 162, 0.66)');
-  baseGrad.addColorStop(0.82, 'rgba(130, 196, 214, 0.75)');
-  baseGrad.addColorStop(1, 'rgba(232, 245, 250, 0.90)');
+  baseGrad.addColorStop(0, 'rgba(134, 218, 228, 0.72)');
+  baseGrad.addColorStop(0.32, 'rgba(72, 152, 170, 0.76)');
+  baseGrad.addColorStop(0.72, 'rgba(42, 102, 118, 0.84)');
+  baseGrad.addColorStop(1, 'rgba(26, 68, 82, 0.90)');
   tctx.fillStyle = baseGrad;
-  tctx.fillRect(0, 0, width, height);
+  tctx.fillRect(0, 0, w, h);
 
-  // 2. Cloudy multi-octave mottled ice blotches & granular patina
+  // 2. Mottled granular ice noise & crystalline frost blotches
   const blotchSize = 140;
   const blotchCanvas = document.createElement('canvas');
   blotchCanvas.width = blotchSize;
@@ -186,7 +116,6 @@ function createRealIceTexture(width, height) {
         const gx = (x / blotchSize) * 16;
         const x0 = Math.floor(gx);
         const tx = gx - x0;
-
         const c00 = coarse[y0 * 18 + x0];
         const c10 = coarse[y0 * 18 + x0 + 1];
         const c01 = coarse[(y0 + 1) * 18 + x0];
@@ -194,435 +123,236 @@ function createRealIceTexture(width, height) {
         const smooth =
           (c00 * (1 - tx) + c10 * tx) * (1 - ty) +
           (c01 * (1 - tx) + c11 * tx) * ty;
-
-        const grit = Math.random() * 0.34;
-        const val = smooth * 0.66 + grit;
+        const val = smooth * 0.65 + Math.random() * 0.35;
         const idx = (y * blotchSize + x) * 4;
 
-        if (val > 0.56) {
-          d[idx] = 228;
-          d[idx + 1] = 247;
+        if (val > 0.55) {
+          d[idx] = 222;
+          d[idx + 1] = 249;
           d[idx + 2] = 252;
-          d[idx + 3] = Math.min(255, Math.floor((val - 0.5) * 320));
+          d[idx + 3] = Math.min(255, Math.floor((val - 0.5) * 280));
         } else {
-          d[idx] = 22;
-          d[idx + 1] = 86;
-          d[idx + 2] = 110;
-          d[idx + 3] = Math.min(255, Math.floor((0.56 - val) * 260));
+          d[idx] = 16;
+          d[idx + 1] = 58;
+          d[idx + 2] = 72;
+          d[idx + 3] = Math.min(255, Math.floor((0.55 - val) * 240));
         }
       }
     }
     bctx.putImageData(img, 0, 0);
 
     tctx.save();
-    tctx.globalAlpha = 0.52;
-    tctx.drawImage(blotchCanvas, 0, 0, width, height);
-    tctx.globalAlpha = 0.28;
-    const pattern = tctx.createPattern(blotchCanvas, 'repeat');
-    if (pattern) {
-      tctx.fillStyle = pattern;
-      tctx.fillRect(0, 0, width, height);
+    tctx.globalAlpha = 0.44;
+    tctx.drawImage(blotchCanvas, 0, 0, w, h);
+    tctx.globalAlpha = 0.24;
+    const pat = tctx.createPattern(blotchCanvas, 'repeat');
+    if (pat) {
+      tctx.fillStyle = pat;
+      tctx.fillRect(0, 0, w, h);
     }
     tctx.restore();
   }
 
-  // 3. Fine ice scratches & crystalline striations
+  // 3. Subtle crystalline ice striations & hairline imperfections on slab faces
   tctx.save();
-  tctx.lineCap = 'round';
-  const scratchCount = Math.min(950, Math.round((width * height) / 1700));
-  tctx.strokeStyle = 'rgba(240, 250, 255, 0.14)';
-  tctx.lineWidth = 0.8;
+  tctx.strokeStyle = 'rgba(232, 252, 255, 0.14)';
+  tctx.lineWidth = 0.85;
   tctx.beginPath();
-  for (let i = 0; i < scratchCount; i++) {
-    const sx = Math.random() * width;
-    const sy = Math.random() * height;
-    const len = 14 + Math.random() * 68;
-    const ang = (Math.random() < 0.5 ? 0 : Math.PI * 0.5) + (Math.random() - 0.5) * 0.55;
-    tctx.moveTo(sx, sy);
-    tctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
-  }
-  tctx.stroke();
-
-  tctx.strokeStyle = 'rgba(18, 72, 94, 0.14)';
-  tctx.lineWidth = 1.0;
-  tctx.beginPath();
-  for (let i = 0; i < scratchCount * 0.45; i++) {
-    const sx = Math.random() * width;
-    const sy = Math.random() * height;
-    const len = 18 + Math.random() * 55;
+  const lines = Math.min(700, Math.round((w * h) / 2200));
+  for (let i = 0; i < lines; i++) {
+    const sx = Math.random() * w;
+    const sy = Math.random() * h;
+    const len = 14 + Math.random() * 58;
     const ang = Math.random() * Math.PI;
     tctx.moveTo(sx, sy);
     tctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
   }
   tctx.stroke();
 
-  tctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-  tctx.beginPath();
-  for (let i = 0; i < 420; i++) {
-    const fx = Math.random() * width;
-    const fy = Math.random() * height;
-    const fr = 0.6 + Math.random() * 1.9;
-    tctx.moveTo(fx + fr, fy);
-    tctx.arc(fx, fy, fr, 0, Math.PI * 2);
-  }
-  tctx.fill();
-  tctx.restore();
-
-  // 4. Dense jagged white hoarfrost needles jutting inward from all 4 borders
-  const drawFrostNeedleEdge = (count, isHorizontal, sideSign) => {
+  // Outer hoarfrost needle rim
+  const drawFrostRim = (count, isHorizontal, sideSign) => {
     for (let i = 0; i < count; i++) {
-      const posAlong = Math.random();
-      const xStart = isHorizontal ? posAlong * width : sideSign > 0 ? -4 : width + 4;
-      const yStart = isHorizontal ? (sideSign > 0 ? -4 : height + 4) : posAlong * height;
-
-      const cornerBoost = 1 + Math.pow(Math.abs(posAlong - 0.5) * 2, 2) * 0.75;
-      const reach =
-        (isHorizontal ? height : width) *
-        (0.055 + Math.random() * 0.115) *
-        cornerBoost;
-
-      const baseAng = isHorizontal
-        ? sideSign > 0
-          ? Math.PI * 0.5
-          : -Math.PI * 0.5
-        : sideSign > 0
-          ? 0
-          : Math.PI;
-
-      const tilt = baseAng + (Math.random() - 0.5) * 0.34;
-      const tipX = xStart + Math.cos(tilt) * reach;
-      const tipY = yStart + Math.sin(tilt) * reach;
-      const halfBase = 3 + Math.random() * 14;
+      const pos = Math.random();
+      const xS = isHorizontal ? pos * w : sideSign > 0 ? -4 : w + 4;
+      const yS = isHorizontal ? (sideSign > 0 ? -4 : h + 4) : pos * h;
+      const reach = (isHorizontal ? h : w) * (0.04 + Math.random() * 0.085);
+      const baseA = isHorizontal ? (sideSign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) : sideSign > 0 ? 0 : Math.PI;
+      const tilt = baseA + (Math.random() - 0.5) * 0.35;
+      const tipX = xS + Math.cos(tilt) * reach;
+      const tipY = yS + Math.sin(tilt) * reach;
+      const hb = 2.5 + Math.random() * 11;
       const perp = tilt + Math.PI * 0.5;
-
-      const grad = tctx.createLinearGradient(xStart, yStart, tipX, tipY);
-      const bright = Math.random() < 0.72;
-      grad.addColorStop(0, bright ? 'rgba(255, 255, 255, 0.95)' : 'rgba(218, 240, 248, 0.86)');
-      grad.addColorStop(0.55, bright ? 'rgba(244, 251, 255, 0.68)' : 'rgba(182, 224, 238, 0.45)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
+      const grad = tctx.createLinearGradient(xS, yS, tipX, tipY);
+      grad.addColorStop(0, 'rgba(235, 251, 255, 0.72)');
+      grad.addColorStop(1, 'rgba(235, 251, 255, 0)');
       tctx.fillStyle = grad;
       tctx.beginPath();
-      tctx.moveTo(xStart + Math.cos(perp) * halfBase, yStart + Math.sin(perp) * halfBase);
+      tctx.moveTo(xS + Math.cos(perp) * hb, yS + Math.sin(perp) * hb);
       tctx.lineTo(tipX, tipY);
-      tctx.lineTo(xStart - Math.cos(perp) * halfBase, yStart - Math.sin(perp) * halfBase);
+      tctx.lineTo(xS - Math.cos(perp) * hb, yS - Math.sin(perp) * hb);
       tctx.closePath();
       tctx.fill();
     }
   };
-
-  const hCount = Math.max(140, Math.round(width / 4.2));
-  const vCount = Math.max(120, Math.round(height / 4.2));
-  drawFrostNeedleEdge(hCount, true, 1);
-  drawFrostNeedleEdge(hCount, true, -1);
-  drawFrostNeedleEdge(vCount, false, 1);
-  drawFrostNeedleEdge(vCount, false, -1);
-
-  const edgeThickness = Math.max(24, Math.min(width, height) * 0.04);
-  const topR = tctx.createLinearGradient(0, 0, 0, edgeThickness);
-  topR.addColorStop(0, 'rgba(255,255,255,0.92)');
-  topR.addColorStop(1, 'rgba(255,255,255,0)');
-  tctx.fillStyle = topR;
-  tctx.fillRect(0, 0, width, edgeThickness);
-
-  const botR = tctx.createLinearGradient(0, height, 0, height - edgeThickness);
-  botR.addColorStop(0, 'rgba(255,255,255,0.92)');
-  botR.addColorStop(1, 'rgba(255,255,255,0)');
-  tctx.fillStyle = botR;
-  tctx.fillRect(0, height - edgeThickness, width, edgeThickness);
-
-  const leftR = tctx.createLinearGradient(0, 0, edgeThickness, 0);
-  leftR.addColorStop(0, 'rgba(255,255,255,0.92)');
-  leftR.addColorStop(1, 'rgba(255,255,255,0)');
-  tctx.fillStyle = leftR;
-  tctx.fillRect(0, 0, edgeThickness, height);
-
-  const rightR = tctx.createLinearGradient(width, 0, width - edgeThickness, 0);
-  rightR.addColorStop(0, 'rgba(255,255,255,0.92)');
-  rightR.addColorStop(1, 'rgba(255,255,255,0)');
-  tctx.fillStyle = rightR;
-  tctx.fillRect(width - edgeThickness, 0, edgeThickness, height);
+  drawFrostRim(Math.max(100, Math.round(w / 7)), true, 1);
+  drawFrostRim(Math.max(100, Math.round(w / 7)), true, -1);
+  drawFrostRim(Math.max(80, Math.round(h / 7)), false, 1);
+  drawFrostRim(Math.max(80, Math.round(h / 7)), false, -1);
+  tctx.restore();
 
   return texCanvas;
 }
 
-function buildIceFractureMesh(width, height) {
-  const epicenters = [
-    { x: width * (0.34 + Math.random() * 0.14), y: height * (0.38 + Math.random() * 0.14) },
-    { x: width * (0.58 + Math.random() * 0.14), y: height * (0.5 + Math.random() * 0.16) },
+// Build radial Voronoi 3D ice blocks matching thick carved glacial wall aesthetics:
+// smaller blocks near the center breach -> progressively larger thick slabs toward corners
+function buildVoronoiIceWall(width, height) {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const cx0 = w * 0.5;
+  const cy0 = h * 0.5;
+  const maxR = Math.hypot(cx0, cy0);
+
+  const aspect = w / h;
+  const stretchX = aspect > 1.15 ? 1.16 : 1.0;
+  const stretchY = aspect < 0.85 ? 1.16 : 1.0;
+
+  const seeds = [{ x: cx0 + (Math.random() - 0.5) * 16, y: cy0 + (Math.random() - 0.5) * 16 }];
+  const rings = [
+    { rFrac: 0.048, count: 7 },
+    { rFrac: 0.115, count: 13 },
+    { rFrac: 0.20, count: 18 },
+    { rFrac: 0.305, count: 22 },
+    { rFrac: 0.44, count: 24 },
+    { rFrac: 0.61, count: 24 },
+    { rFrac: 0.84, count: 22 },
   ];
 
-  // Larger beefy blocks + jagged sub-splits near impact zones
-  const cols = Math.max(6, Math.min(9, Math.round(width / 195)));
-  const rows = Math.max(4, Math.min(6, Math.round(height / 175)));
-  const cellW = width / cols;
-  const cellH = height / rows;
-
-  let nextId = 1;
-  const grid = [];
-  for (let r = 0; r <= rows; r++) {
-    const rowPts = [];
-    for (let c = 0; c <= cols; c++) {
-      let px = c * cellW;
-      let py = r * cellH;
-      if (c > 0 && c < cols) px += (Math.random() - 0.5) * cellW * 0.65;
-      if (r > 0 && r < rows) py += (Math.random() - 0.5) * cellH * 0.65;
-      rowPts.push({ id: nextId++, x: px, y: py });
-    }
-    grid.push(rowPts);
-  }
-
-  const edgeCache = new Map();
-  const rawPolygons = [];
-  const blockSeams = [];
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const tl = grid[r][c];
-      const tr = grid[r][c + 1];
-      const br = grid[r + 1][c + 1];
-      const bl = grid[r + 1][c];
-
-      const midX = (tl.x + tr.x + br.x + bl.x) * 0.25;
-      const midY = (tl.y + tr.y + br.y + bl.y) * 0.25;
-      const d1 = Math.hypot(midX - epicenters[0].x, midY - epicenters[0].y);
-      const d2 = Math.hypot(midX - epicenters[1].x, midY - epicenters[1].y);
-      const minD = Math.min(d1, d2);
-
-      let cellPolys;
-      if (minD < Math.min(width, height) * 0.26) {
-        const center = {
-          id: nextId++,
-          x: midX + (Math.random() - 0.5) * cellW * 0.22,
-          y: midY + (Math.random() - 0.5) * cellH * 0.22,
-        };
-        cellPolys = [
-          buildPolygonFromCorners([tl, tr, center], edgeCache, width, height),
-          buildPolygonFromCorners([tr, br, center], edgeCache, width, height),
-          buildPolygonFromCorners([br, bl, center], edgeCache, width, height),
-          buildPolygonFromCorners([bl, tl, center], edgeCache, width, height),
-        ];
-      } else if (Math.random() < 0.62) {
-        // Keep ~62% of outer regions as split irregular wedges/triangles
-        cellPolys = Math.random() < 0.5
-          ? [
-              buildPolygonFromCorners([tl, tr, br], edgeCache, width, height),
-              buildPolygonFromCorners([tl, br, bl], edgeCache, width, height),
-            ]
-          : [
-              buildPolygonFromCorners([tl, tr, bl], edgeCache, width, height),
-              buildPolygonFromCorners([tr, br, bl], edgeCache, width, height),
-            ];
-      } else {
-        // Big rugged 4-cornered ice chunks around outer edges
-        cellPolys = [buildPolygonFromCorners([tl, tr, br, bl], edgeCache, width, height)];
-      }
-
-      for (const poly of cellPolys) {
-        rawPolygons.push(poly);
-        if (minD < Math.min(width, height) * 0.45) {
-          blockSeams.push({
-            poly,
-            threshold: 0.35 + (minD / (Math.min(width, height) * 0.5)) * 0.52,
-          });
-        }
+  for (const ring of rings) {
+    const baseR = ring.rFrac * maxR;
+    for (let k = 0; k < ring.count; k++) {
+      const a = (k / ring.count) * Math.PI * 2 + (Math.random() - 0.5) * (Math.PI / ring.count) * 1.15;
+      const r = baseR * (0.85 + Math.random() * 0.3);
+      const sx = cx0 + Math.cos(a) * r * stretchX;
+      const sy = cy0 + Math.sin(a) * r * stretchY;
+      if (sx > -90 && sx < w + 90 && sy > -90 && sy < h + 90) {
+        seeds.push({ x: sx, y: sy });
       }
     }
   }
 
-  const maxW = Math.max(1, Math.floor(width));
-  const maxH = Math.max(1, Math.floor(height));
+  const blocks = [];
 
-  const shards = rawPolygons.map((poly) => {
+  for (let i = 0; i < seeds.length; i++) {
+    const s = seeds[i];
+    let poly = [
+      { x: 0, y: 0 },
+      { x: w, y: 0 },
+      { x: w, y: h },
+      { x: 0, y: h },
+    ];
+
+    for (let j = 0; j < seeds.length; j++) {
+      if (i === j) continue;
+      const o = seeds[j];
+      const mx = (s.x + o.x) * 0.5;
+      const my = (s.y + o.y) * 0.5;
+      poly = clipPolygonByHalfPlane(poly, mx, my, o.x - s.x, o.y - s.y);
+      if (poly.length < 3) break;
+    }
+
+    if (poly.length < 3) continue;
+    let a2 = signedArea2D(poly);
+    if (Math.abs(a2) < 12) continue;
+    if (a2 < 0) {
+      poly.reverse();
+    }
+
     let sumX = 0;
     let sumY = 0;
-    for (let i = 0; i < poly.length; i++) {
-      sumX += poly[i].x;
-      sumY += poly[i].y;
+    for (let k = 0; k < poly.length; k++) {
+      sumX += poly[k].x;
+      sumY += poly[k].y;
     }
-    const cx = sumX / poly.length;
-    const cy = sumY / poly.length;
+    const origX = sumX / poly.length;
+    const origY = sumY / poly.length;
 
-    const pts = poly.map((p) => ({ dx: p.x - cx, dy: p.y - cy }));
+    const pts = poly.map((p) => ({ dx: p.x - origX, dy: p.y - origY }));
     let minDx = Infinity;
     let maxDx = -Infinity;
     let minDy = Infinity;
     let maxDy = -Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      if (pts[i].dx < minDx) minDx = pts[i].dx;
-      if (pts[i].dx > maxDx) maxDx = pts[i].dx;
-      if (pts[i].dy < minDy) minDy = pts[i].dy;
-      if (pts[i].dy > maxDy) maxDy = pts[i].dy;
+    for (let k = 0; k < pts.length; k++) {
+      if (pts[k].dx < minDx) minDx = pts[k].dx;
+      if (pts[k].dx > maxDx) maxDx = pts[k].dx;
+      if (pts[k].dy < minDy) minDy = pts[k].dy;
+      if (pts[k].dy > maxDy) maxDy = pts[k].dy;
     }
 
-    const sx = Math.max(0, Math.min(maxW - 1, Math.floor(cx + minDx) - 2));
-    const sy = Math.max(0, Math.min(maxH - 1, Math.floor(cy + minDy) - 2));
-    const ex = Math.min(maxW, Math.ceil(cx + maxDx) + 2);
-    const ey = Math.min(maxH, Math.ceil(cy + maxDy) + 2);
+    const sx = Math.max(0, Math.min(w - 1, Math.floor(origX + minDx) - 2));
+    const sy = Math.max(0, Math.min(h - 1, Math.floor(origY + minDy) - 2));
+    const ex = Math.min(w, Math.ceil(origX + maxDx) + 2);
+    const ey = Math.min(h, Math.ceil(origY + maxDy) + 2);
 
-    const d0 = Math.hypot(cx - epicenters[0].x, cy - epicenters[0].y);
-    const d1 = Math.hypot(cx - epicenters[1].x, cy - epicenters[1].y);
-    const ep = d0 < d1 ? epicenters[0] : epicenters[1];
-    const dist = Math.max(28, Math.min(d0, d1));
+    const dxCenter = origX - cx0;
+    const dyCenter = origY - cy0;
+    const distCenter = Math.hypot(dxCenter, dyCenter);
+    const distRatio = Math.min(1, distCenter / maxR);
+    const outAngle = Math.atan2(dyCenter, dxCenter);
 
-    const outAngle = Math.atan2(cy - ep.y, cx - ep.x);
-    const impulse = Math.max(1.4, 8.8 - dist / 105) * (0.65 + Math.random() * 0.7);
+    // Inner ring chunks blow out immediately at 3.0s; outer ring cracks wide then blasts outward cleanly over ~0.38s
+    const breakDelay = distRatio < 0.2 ? Math.random() * 35 : (distRatio - 0.16) * 440 + Math.random() * 55;
+    const crackRevealThreshold = Math.max(0, distRatio * 0.85 - 0.1 + (Math.random() - 0.5) * 0.14);
 
-    // 3D thick-ice slab extrusion thickness (15-26px)
-    const thickness = 15 + Math.random() * 11;
+    // 3D thick ice depth (24px center chunks -> 44px heavy outer ice blocks)
+    const thickness = 24 + distRatio * 20;
+    const halfD = thickness * 0.5;
 
-    return {
-      cx,
-      cy,
+    // Speed profile: center punches hard TOWARD camera + outward radially; outer slabs peel, tilt & blast out/down
+    const radialSpeed = distRatio < 0.35
+      ? 5.5 + Math.random() * 7.5
+      : 3.4 + distRatio * 6.5 + Math.random() * 3.0;
+    const forwardZSpeed = distRatio < 0.38
+      ? -(7.5 + Math.random() * 9.5)
+      : -(3.2 + Math.random() * 6.5);
+
+    blocks.push({
+      poly,
       pts,
+      origX,
+      origY,
+      // 3D world coords centered on screen middle (front surface lies exactly on z=0 plane at rest!)
+      worldX: origX - cx0,
+      worldY: origY - cy0,
+      worldZ: halfD,
+      vx: Math.cos(outAngle) * radialSpeed + (Math.random() - 0.5) * 2.2,
+      vy: Math.sin(outAngle) * radialSpeed + (Math.random() - 0.5) * 2.0,
+      vz: forwardZSpeed,
+      rx: 0,
+      ry: 0,
+      rz: 0,
+      vrx: (Math.random() - 0.5) * 0.085,
+      vry: (Math.random() - 0.5) * 0.085,
+      vrz: (Math.random() - 0.5) * 0.065,
+      halfD,
       sx,
       sy,
       sw: Math.max(1, ex - sx),
       sh: Math.max(1, ey - sy),
-      destX: sx - cx,
-      destY: sy - cy,
-      thickness,
-      vx: Math.cos(outAngle) * impulse * 0.72 + (Math.random() - 0.5) * 2.2,
-      vy: Math.sin(outAngle) * impulse * 0.48 - 0.8 + Math.random() * 2.2,
-      rot: 0,
-      vr: (Math.random() - 0.5) * 0.11,
-      tumble: Math.random() * Math.PI * 2,
-      tumbleSpeed: (Math.random() < 0.5 ? -1 : 1) * (0.035 + Math.random() * 0.065),
-      alpha: 0.98,
-    };
-  });
-
-  // Rich spiderweb + thick cleavage fractures + conchoidal spall chips + crushed milky impact rosettes
-  const cracks = [];
-  const spalls = [];
-  const crushedCores = [];
-
-  epicenters.forEach((ep, epIdx) => {
-    const rays = 8 + Math.floor(Math.random() * 4);
-    for (let k = 0; k < rays; k++) {
-      const a = (k / rays) * Math.PI * 2 + (Math.random() - 0.5) * 0.38;
-      const len = Math.min(width, height) * (0.28 + Math.random() * 0.44);
-      generateThickCrack(
-        ep.x,
-        ep.y,
-        a,
-        len,
-        5 + Math.floor(Math.random() * 3),
-        epIdx === 0 ? Math.random() * 0.25 : 0.18 + Math.random() * 0.35,
-        cracks,
-        spalls,
-        k % 2 === 0 ? 1 : -1
-      );
-    }
-
-    // Concentric cross-link arcs bridging neighboring rays like real broken ice rings
-    const ringCount = 2;
-    for (let rIdx = 1; rIdx <= ringCount; rIdx++) {
-      const ringR = (52 + rIdx * 62) * (Math.min(width, height) / 900 + 0.35);
-      const arcs = 5 + rIdx * 2;
-      for (let aIdx = 0; aIdx < arcs; aIdx++) {
-        const aStart = (aIdx / arcs) * Math.PI * 2 + Math.random() * 0.3;
-        const span = 0.38 + Math.random() * 0.32;
-        const arcLen = ringR * span;
-        generateThickCrack(
-          ep.x + Math.cos(aStart) * ringR,
-          ep.y + Math.sin(aStart) * ringR,
-          aStart + Math.PI * 0.5,
-          arcLen,
-          3,
-          0.32 + rIdx * 0.16,
-          cracks,
-          spalls,
-          1
-        );
-      }
-    }
-
-    // Crushed milky ice core chips around epicenter
-    const coreChips = [];
-    for (let m = 0; m < 18; m++) {
-      const ang = (m / 18) * Math.PI * 2 + Math.random() * 0.25;
-      const rad = 4 + Math.random() * 24;
-      coreChips.push({
-        x1: ep.x + Math.cos(ang) * rad * 0.25,
-        y1: ep.y + Math.sin(ang) * rad * 0.25,
-        x2: ep.x + Math.cos(ang + 0.22) * rad,
-        y2: ep.y + Math.sin(ang + 0.22) * rad,
-        x3: ep.x + Math.cos(ang - 0.18) * (rad * 0.85),
-        y3: ep.y + Math.sin(ang - 0.18) * (rad * 0.85),
-      });
-    }
-    crushedCores.push({
-      x: ep.x,
-      y: ep.y,
-      threshold: epIdx === 0 ? 0.02 : 0.22,
-      chips: coreChips,
-    });
-  });
-
-  return { shards, cracks, spalls, crushedCores, blockSeams, epicenters };
-}
-
-function drawThickCrackPath(ctx, cr, maxSeg) {
-  // Build tapered oblique cleavage wall polygon representing thickness inside the frozen block
-  const leftSide = [];
-  const rightSide = [];
-  for (let k = 0; k <= maxSeg; k++) {
-    const p = cr.pts[k];
-    leftSide.push({ x: p.x, y: p.y });
-    rightSide.unshift({
-      x: p.x + cr.depthDx * p.w,
-      y: p.y + cr.depthDy * p.w,
+      destX: sx - origX,
+      destY: sy - origY,
+      distRatio,
+      outAngle,
+      breakDelay,
+      crackRevealThreshold,
+      broken: false,
+      alpha: 1,
+      lumBias: (Math.random() - 0.5) * 0.16,
+      frontLocal: pts.map((p) => ({ x: p.dx, y: p.dy, z: -halfD })),
+      backLocal: pts.map((p) => ({ x: p.dx * 0.93, y: p.dy * 0.93, z: halfD })),
     });
   }
 
-  // 1. Oblique internal milky-white ice cleavage wall
-  ctx.beginPath();
-  ctx.moveTo(leftSide[0].x, leftSide[0].y);
-  for (let k = 1; k < leftSide.length; k++) {
-    ctx.lineTo(leftSide[k].x, leftSide[k].y);
-  }
-  for (let k = 0; k < rightSide.length; k++) {
-    ctx.lineTo(rightSide[k].x, rightSide[k].y);
-  }
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(214, 244, 255, 0.44)';
-  ctx.fill();
-
-  // Subtle internal refraction striations inside the thick crack wall
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.lineWidth = 0.8;
-  ctx.beginPath();
-  for (let k = 0; k < maxSeg; k++) {
-    const p = cr.pts[k];
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x + cr.depthDx * p.w * 0.9, p.y + cr.depthDy * p.w * 0.9);
-  }
-  ctx.stroke();
-
-  // 2. Deep glacier dark fissure shadow along the bottom of the cleavage wall
-  ctx.beginPath();
-  ctx.moveTo(rightSide[rightSide.length - 1].x, rightSide[rightSide.length - 1].y);
-  for (let k = rightSide.length - 2; k >= 0; k--) {
-    ctx.lineTo(rightSide[k].x, rightSide[k].y);
-  }
-  ctx.strokeStyle = 'rgba(10, 48, 68, 0.72)';
-  ctx.lineWidth = cr.rimWidth + 0.8;
-  ctx.stroke();
-
-  // 3. Sharp bright icy fracture ridge on the surface
-  ctx.beginPath();
-  ctx.moveTo(leftSide[0].x, leftSide[0].y);
-  for (let k = 1; k < leftSide.length; k++) {
-    ctx.lineTo(leftSide[k].x, leftSide[k].y);
-  }
-  ctx.strokeStyle = 'rgba(16, 68, 92, 0.68)';
-  ctx.lineWidth = cr.rimWidth + 2.2;
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(250, 254, 255, 0.96)';
-  ctx.lineWidth = cr.rimWidth;
-  ctx.stroke();
+  return blocks;
 }
 
 export default function IceFreezeIntro({ onShatterStart, onComplete }) {
@@ -647,21 +377,23 @@ export default function IceFreezeIntro({ onShatterStart, onComplete }) {
     let width = window.innerWidth;
     let height = window.innerHeight;
     let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let focalLength = Math.max(width, height) * 0.86;
     let iceTexture = createRealIceTexture(width, height);
-    let mesh = buildIceFractureMesh(width, height);
-    let dust = [];
+    let blocks = buildVoronoiIceWall(width, height);
+    let chips = [];
 
     const resize = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       width = window.innerWidth;
       height = window.innerHeight;
+      focalLength = Math.max(width, height) * 0.86;
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       iceTexture = createRealIceTexture(width, height);
-      mesh = buildIceFractureMesh(width, height);
+      blocks = buildVoronoiIceWall(width, height);
     };
 
     resize();
@@ -689,24 +421,19 @@ export default function IceFreezeIntro({ onShatterStart, onComplete }) {
         if (ok) {
           setShowAudioHint(false);
           if (currentPhase === 'frozen') {
-            audioEngine.playIceCrack(0.8);
+            audioEngine.playIceCrack(0.85);
           }
         }
       });
 
+      // Clicking reveals extra Voronoi cracks around click coordinates immediately
       if (currentPhase === 'frozen' && e && typeof e.clientX === 'number') {
-        for (let k = 0; k < 4; k++) {
-          generateThickCrack(
-            e.clientX,
-            e.clientY,
-            Math.random() * Math.PI * 2,
-            75 + Math.random() * 110,
-            4,
-            0,
-            mesh.cracks,
-            mesh.spalls,
-            k % 2 === 0 ? 1 : -1
-          );
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          const d = Math.hypot(b.origX - e.clientX, b.origY - e.clientY);
+          if (d < 190) {
+            b.crackRevealThreshold = 0;
+          }
         }
       }
     };
@@ -727,35 +454,168 @@ export default function IceFreezeIntro({ onShatterStart, onComplete }) {
     window.addEventListener('pointerdown', handleUserGesture, { passive: true });
     window.addEventListener('keydown', handleKeyCapture, { capture: true });
 
+    // Light direction pointing slightly from center-front-top toward viewer/outward blocks
+    const lightDir = { x: -0.35, y: -0.45, z: -0.82 };
+
+    const draw3DBlock = (b, cxScreen, cyScreen, alphaOverride = null) => {
+      const alpha = alphaOverride !== null ? alphaOverride : b.alpha;
+      if (alpha <= 0.01 || b.worldZ < -focalLength * 0.72) return;
+
+      const kCount = b.frontLocal.length;
+      const T3 = [];
+      const B3 = [];
+      const Tp = [];
+      const Bp = [];
+
+      for (let k = 0; k < kCount; k++) {
+        const tf = b.frontLocal[k];
+        const tb = b.backLocal[k];
+        const tr = rotate3D(tf.x, tf.y, tf.z, b.rx, b.ry, b.rz);
+        const br = rotate3D(tb.x, tb.y, tb.z, b.rx, b.ry, b.rz);
+
+        const twx = b.worldX + tr.x;
+        const twy = b.worldY + tr.y;
+        const twz = b.worldZ + tr.z;
+        const bwx = b.worldX + br.x;
+        const bwy = b.worldY + br.y;
+        const bwz = b.worldZ + br.z;
+
+        T3.push({ x: twx, y: twy, z: twz });
+        B3.push({ x: bwx, y: bwy, z: bwz });
+
+        const sT = focalLength / Math.max(25, focalLength + twz);
+        const sB = focalLength / Math.max(25, focalLength + bwz);
+        Tp.push({ x: cxScreen + twx * sT, y: cyScreen + twy * sT });
+        Bp.push({ x: cxScreen + bwx * sB, y: cyScreen + bwy * sB });
+      }
+
+      // 1. Draw visible 3D extruded ice block side walls (backface-culled via clockwise projected area > 0)
+      for (let k = 0; k < kCount; k++) {
+        const next = (k + 1) % kCount;
+        const quad2D = [Tp[k], Bp[k], Bp[next], Tp[next]];
+        if (signedArea2D(quad2D) <= 0.5) continue;
+
+        const norm = faceNormal3D(T3[k], B3[k], B3[next]);
+        const dot = Math.max(0, norm.x * lightDir.x + norm.y * lightDir.y + norm.z * lightDir.z);
+
+        // Luminous arctic aqua/mint side walls when catching breach light; deep glacier slate in shadow
+        const breachGlow = Math.max(0, 1 - b.distRatio * 0.9);
+        const lit = Math.min(1, dot * 0.85 + breachGlow * 0.38);
+
+        const rCol = Math.round(22 + lit * 175);
+        const gCol = Math.round(84 + lit * 162);
+        const bCol = Math.round(104 + lit * 145);
+
+        ctx.beginPath();
+        ctx.moveTo(quad2D[0].x, quad2D[0].y);
+        ctx.lineTo(quad2D[1].x, quad2D[1].y);
+        ctx.lineTo(quad2D[2].x, quad2D[2].y);
+        ctx.lineTo(quad2D[3].x, quad2D[3].y);
+        ctx.closePath();
+
+        ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${(0.88 * alpha).toFixed(3)})`;
+        ctx.fill();
+
+        // Crisp glowing aqua/white beveled corner edge between 3D ice walls
+        ctx.strokeStyle = `rgba(195, 250, 255, ${((0.32 + lit * 0.52) * alpha).toFixed(3)})`;
+        ctx.lineWidth = 1.15;
+        ctx.stroke();
+      }
+
+      // 2. Draw Front Face (and Back Face if chunk tumbles > 90deg) using exact projected polygon clip + 3D affine texture
+      const frontArea = signedArea2D(Tp);
+      const revBack = [...Bp].reverse();
+      const backArea = signedArea2D(revBack);
+
+      const renderPlanarFace = (facePts, isBackFace) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(facePts[0].x, facePts[0].y);
+        for (let k = 1; k < facePts.length; k++) {
+          ctx.lineTo(facePts[k].x, facePts[k].y);
+        }
+        ctx.closePath();
+
+        // Compute 3D affine basis mapping local (dx, dy) -> projected screen face
+        const faceZ = isBackFace ? b.halfD : -b.halfD;
+        const faceScale = isBackFace ? 0.93 : 1;
+        const o3 = rotate3D(0, 0, faceZ, b.rx, b.ry, b.rz);
+        const xAxis3 = rotate3D(faceScale, 0, faceZ, b.rx, b.ry, b.rz);
+        const yAxis3 = rotate3D(0, faceScale, faceZ, b.rx, b.ry, b.rz);
+        const sCtr = focalLength / Math.max(25, focalLength + b.worldZ + o3.z);
+
+        const ox = cxScreen + (b.worldX + o3.x) * sCtr;
+        const oy = cyScreen + (b.worldY + o3.y) * sCtr;
+        const ax = (xAxis3.x - o3.x) * sCtr;
+        const ay = (xAxis3.y - o3.y) * sCtr;
+        const cxm = (yAxis3.x - o3.x) * sCtr;
+        const cym = (yAxis3.y - o3.y) * sCtr;
+
+        ctx.save();
+        ctx.clip();
+        ctx.globalAlpha = alpha;
+        ctx.transform(ax, ay, cxm, cym, ox, oy);
+        ctx.drawImage(iceTexture, b.sx, b.sy, b.sw, b.sh, b.destX, b.destY, b.sw, b.sh);
+
+        // Specular aqua/white facet illumination proportional to face normal
+        const fNorm = rotate3D(0, 0, isBackFace ? 1 : -1, b.rx, b.ry, b.rz);
+        const spec = Math.max(0, fNorm.x * lightDir.x + fNorm.y * lightDir.y + fNorm.z * lightDir.z);
+        const rimHighlight = Math.max(0, 0.14 + spec * 0.34 + b.lumBias - b.distRatio * 0.22);
+        if (rimHighlight > 0.02) {
+          ctx.fillStyle = `rgba(195, 248, 255, ${rimHighlight.toFixed(3)})`;
+          ctx.fillRect(b.destX, b.destY, b.sw, b.sh);
+        }
+        ctx.restore();
+
+        // Deep carved V-crevice outer shadow + glossy icy aqua chamfer bevel
+        ctx.strokeStyle = `rgba(9, 34, 44, ${(0.78 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(186, 246, 255, ${(0.64 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 1.15;
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      if (frontArea > 0.5) {
+        renderPlanarFace(Tp, false);
+      } else if (backArea > 0.5) {
+        renderPlanarFace(revBack, true);
+      }
+    };
+
     let animId = 0;
 
     const render = (now) => {
       const dt = Math.min(2.2, Math.max(0.25, (now - prevTime) / 16.667));
       prevTime = now;
       const elapsed = now - startTime;
+      const cxScreen = width * 0.5;
+      const cyScreen = height * 0.5;
 
       ctx.clearRect(0, 0, width, height);
 
       if (currentPhase === 'frozen') {
-        const freezeRatio = Math.min(1, elapsed / 440);
+        const freezeRatio = Math.min(1, elapsed / 420);
         const easedFrost = 1 - Math.pow(1 - freezeRatio, 3);
 
-        const targetBlur = +(easedFrost * 8.5).toFixed(1);
+        const targetBlur = +(easedFrost * 8.0).toFixed(1);
         if (Math.abs(targetBlur - lastBlur) >= 0.3 && overlayRef.current) {
           lastBlur = targetBlur;
-          const blurVal = `blur(${targetBlur}px) saturate(0.9)`;
+          const blurVal = `blur(${targetBlur}px) saturate(0.95)`;
           overlayRef.current.style.backdropFilter = blurVal;
           overlayRef.current.style.webkitBackdropFilter = blurVal;
         }
 
-        // Pre-shatter heavy ice fracture crack/groan cues
-        if (elapsed >= 1750 && crackStage < 1) {
+        // Pre-shatter thick ice fracture sound cues
+        if (elapsed >= 1650 && crackStage < 1) {
           crackStage = 1;
           audioEngine.playIceCrack(0.6);
-        } else if (elapsed >= 2250 && crackStage < 2) {
+        } else if (elapsed >= 2180 && crackStage < 2) {
           crackStage = 2;
           audioEngine.playIceCrack(0.85);
-        } else if (elapsed >= 2720 && crackStage < 3) {
+        } else if (elapsed >= 2660 && crackStage < 3) {
           crackStage = 3;
           audioEngine.playIceCrack(1.0);
         }
@@ -774,102 +634,89 @@ export default function IceFreezeIntro({ onShatterStart, onComplete }) {
           audioEngine.playIceShatter();
           if (onShatterStartRef.current) onShatterStartRef.current();
 
-          // Frost powder & ice chips bursting along fracture seams
-          dust = Array.from({ length: 165 }, () => {
-            const ep = mesh.epicenters[Math.floor(Math.random() * mesh.epicenters.length)];
-            const angle = Math.random() * Math.PI * 2;
-            const speed = 1.6 + Math.random() * 11;
+          // Small crisp aqua/white 3D ice splinters exploding out of the center portal
+          chips = Array.from({ length: 120 }, () => {
+            const ang = Math.random() * Math.PI * 2;
+            const r = Math.random() * 140;
+            const sp = 2.8 + Math.random() * 12;
             return {
-              x: Math.random() < 0.6 ? ep.x + (Math.random() - 0.5) * 300 : Math.random() * width,
-              y: Math.random() < 0.6 ? ep.y + (Math.random() - 0.5) * 240 : Math.random() * height * 0.85,
-              vx: Math.cos(angle) * speed,
-              vy: Math.sin(angle) * speed - 1.4,
-              r: 1.2 + Math.random() * 3.2,
-              isTeal: Math.random() < 0.35,
-              alpha: 0.85 + Math.random() * 0.15,
+              x: cxScreen + Math.cos(ang) * r,
+              y: cyScreen + Math.sin(ang) * r,
+              vx: Math.cos(ang) * sp,
+              vy: Math.sin(ang) * sp,
+              size: 2.0 + Math.random() * 4.5,
+              rot: Math.random() * Math.PI * 2,
+              vr: (Math.random() - 0.5) * 0.25,
+              alpha: 0.9,
+              isBright: Math.random() < 0.65,
             };
           });
         } else {
           ctx.save();
-          if (elapsed > 2680) {
-            const amp = ((elapsed - 2680) / 320) * 2.5;
+          if (elapsed > 2650) {
+            const amp = ((elapsed - 2650) / 350) * 2.5;
             ctx.translate((Math.random() - 0.5) * amp, (Math.random() - 0.5) * amp);
           }
 
-          // 1. Pre-rendered glacier-teal & ragged white hoarfrost slab
+          // 1. Intact frozen glacier-teal Voronoi ice sheet
           ctx.save();
           ctx.globalAlpha = easedFrost;
           ctx.drawImage(iceTexture, 0, 0, width, height);
           ctx.restore();
 
-          // 2. Progressive thick-ice cracks starting around 1.65s
-          const crackProgress = elapsed < 1650 ? 0 : Math.min(1, (elapsed - 1650) / 1300);
+          // 2. Deep 3D carved Voronoi crevices & sunlit bevel edges emerging from center outward (1.5s -> 3.0s)
+          const crackProgress = elapsed < 1480 ? 0 : Math.min(1, (elapsed - 1480) / 1450);
 
           if (crackProgress > 0) {
-            ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
 
-            // Deep polygon block cleavage seams right before breaking
-            for (let i = 0; i < mesh.blockSeams.length; i++) {
-              const seam = mesh.blockSeams[i];
-              if (crackProgress >= seam.threshold) {
-                const alpha = Math.min(0.65, (crackProgress - seam.threshold) * 2.2);
-                const poly = seam.poly;
-                ctx.beginPath();
-                ctx.moveTo(poly[0].x, poly[0].y);
-                for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k].x, poly[k].y);
-                ctx.closePath();
-                ctx.strokeStyle = `rgba(18, 72, 95, ${(alpha * 0.7).toFixed(2)})`;
-                ctx.lineWidth = 3.0;
-                ctx.stroke();
-                ctx.strokeStyle = `rgba(242, 252, 255, ${(alpha * 0.88).toFixed(2)})`;
-                ctx.lineWidth = 1.1;
-                ctx.stroke();
+            for (let i = 0; i < blocks.length; i++) {
+              const b = blocks[i];
+              if (crackProgress < b.crackRevealThreshold) continue;
+
+              const localGrow = Math.min(1, (crackProgress - b.crackRevealThreshold) * 2.6);
+              const poly = b.poly;
+
+              // Subtle pressure shift on cracked blocks near 3.0s so seams physically open into 3D crevices
+              const squeeze = Math.max(0.955, 1 - localGrow * 0.025);
+
+              ctx.beginPath();
+              for (let k = 0; k < poly.length; k++) {
+                const px = b.origX + (poly[k].x - b.origX) * squeeze;
+                const py = b.origY + (poly[k].y - b.origY) * squeeze;
+                if (k === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
               }
+              ctx.closePath();
+
+              // Deep 3D V-groove crevice shadow between interlocking thick blocks
+              ctx.strokeStyle = `rgba(9, 34, 44, ${(0.88 * localGrow).toFixed(2)})`;
+              ctx.lineWidth = 2.2 + localGrow * 3.0;
+              ctx.stroke();
+
+              // Crisp bright icy aqua-white chamfered edge rim catching light
+              ctx.strokeStyle = `rgba(174, 244, 252, ${(0.72 * localGrow).toFixed(2)})`;
+              ctx.lineWidth = 1.1;
+              ctx.stroke();
             }
 
-            // Crushed milky ice core rosettes at impact centers
-            for (let i = 0; i < mesh.crushedCores.length; i++) {
-              const core = mesh.crushedCores[i];
-              if (crackProgress >= core.threshold) {
-                const cAlpha = Math.min(0.82, (crackProgress - core.threshold) * 2.8);
-                ctx.fillStyle = `rgba(240, 251, 255, ${cAlpha.toFixed(2)})`;
-                ctx.beginPath();
-                for (const ch of core.chips) {
-                  ctx.moveTo(ch.x1, ch.y1);
-                  ctx.lineTo(ch.x2, ch.y2);
-                  ctx.lineTo(ch.x3, ch.y3);
-                  ctx.closePath();
-                }
-                ctx.fill();
-              }
+            // Soft backlit frosty light peeking from central tension aperture just before 3.0s
+            if (crackProgress > 0.55) {
+              const glowAlpha = (crackProgress - 0.55) * 0.42;
+              const portalGrad = ctx.createRadialGradient(
+                cxScreen,
+                cyScreen,
+                4,
+                cxScreen,
+                cyScreen,
+                Math.min(width, height) * 0.25
+              );
+              portalGrad.addColorStop(0, `rgba(218, 253, 255, ${glowAlpha.toFixed(3)})`);
+              portalGrad.addColorStop(1, 'rgba(218, 253, 255, 0)');
+              ctx.fillStyle = portalGrad;
+              ctx.fillRect(0, 0, width, height);
             }
-
-            // Thick oblique cleavage fractures with internal depth walls
-            for (let i = 0; i < mesh.cracks.length; i++) {
-              const cr = mesh.cracks[i];
-              if (crackProgress >= cr.threshold || cr.threshold === 0) {
-                const localGrow = cr.threshold === 0
-                  ? 1
-                  : Math.min(1, (crackProgress - cr.threshold) * 3.4);
-                const maxSeg = Math.max(1, Math.floor(localGrow * (cr.pts.length - 1)));
-                drawThickCrackPath(ctx, cr, maxSeg);
-              }
-            }
-
-            // Conchoidal wedge spall splinters along crack bends
-            ctx.fillStyle = 'rgba(245, 252, 255, 0.65)';
-            ctx.beginPath();
-            for (let i = 0; i < mesh.spalls.length; i++) {
-              const sp = mesh.spalls[i];
-              if (crackProgress >= sp.threshold || sp.threshold === 0) {
-                ctx.moveTo(sp.pts[0].x, sp.pts[0].y);
-                ctx.lineTo(sp.pts[1].x, sp.pts[1].y);
-                ctx.lineTo(sp.pts[2].x, sp.pts[2].y);
-                ctx.closePath();
-              }
-            }
-            ctx.fill();
           }
 
           ctx.restore();
@@ -879,159 +726,108 @@ export default function IceFreezeIntro({ onShatterStart, onComplete }) {
       if (currentPhase === 'shattering') {
         const shatterElapsed = now - shatterTime;
 
-        let anyVisible = false;
-        for (let i = 0; i < mesh.shards.length; i++) {
-          const s = mesh.shards[i];
-          s.cx += s.vx * dt;
-          s.cy += s.vy * dt;
-          s.vy += 0.44 * dt;
-          s.vx *= Math.pow(0.992, dt);
-          s.rot += s.vr * dt;
-          s.tumble += s.tumbleSpeed * dt;
-
-          if (s.cy > height * 0.78 || shatterElapsed > 1050) {
-            s.alpha = Math.max(0, s.alpha - 0.023 * dt);
-          }
-
-          if (s.alpha <= 0.01 || s.cy > height + 260) continue;
-          anyVisible = true;
-
-          const cosR = Math.cos(s.rot);
-          const sinR = Math.sin(s.rot);
-          const tiltY = 0.42 + Math.abs(Math.cos(s.tumble)) * 0.58;
-          const glint = Math.pow(Math.max(0, Math.sin(s.tumble * 2)), 3);
-
-          // Extruded 3D thickness depth vector in screen coordinates
-          const sideSwing = Math.sin(s.tumble);
-          const extLen = s.thickness * (0.58 + Math.abs(sideSwing) * 0.62);
-          const extX = Math.sin(s.rot + 0.55) * extLen * 0.55;
-          const extY = extLen * (0.68 + sideSwing * 0.25);
-
-          // Compute transformed screen-space top & bottom polygon vertices
-          const topPts = [];
-          const botPts = [];
-          for (let k = 0; k < s.pts.length; k++) {
-            const p = s.pts[k];
-            const rx = p.dx * cosR - p.dy * sinR;
-            const ry = (p.dx * sinR + p.dy * cosR) * tiltY;
-            const tx = s.cx + rx;
-            const ty = s.cy + ry;
-            topPts.push({ x: tx, y: ty });
-            botPts.push({ x: tx + extX, y: ty + extY });
-          }
-
-          // 1. Render visible 3D extruded ice thickness walls (backface-culled)
-          const n = topPts.length;
-          for (let k = 0; k < n; k++) {
-            const next = (k + 1) % n;
-            const ex = topPts[next].x - topPts[k].x;
-            const ey = topPts[next].y - topPts[k].y;
-            // Outward normal for clockwise polygon in screen coords: (ey, -ex)
-            const nx = ey;
-            const ny = -ex;
-            if (nx * extX + ny * extY <= 0) continue;
-
-            const lightDot = (nx * -0.55 + ny * -0.83) / (Math.hypot(nx, ny) || 1);
-            const lit = Math.max(0, lightDot);
-
-            ctx.beginPath();
-            ctx.moveTo(topPts[k].x, topPts[k].y);
-            ctx.lineTo(topPts[next].x, topPts[next].y);
-            ctx.lineTo(botPts[next].x, botPts[next].y);
-            ctx.lineTo(botPts[k].x, botPts[k].y);
-            ctx.closePath();
-
-            // Solid translucent arctic glacier thickness wall gradient
-            const rCol = Math.round(32 + lit * 165);
-            const gCol = Math.round(108 + lit * 125);
-            const bCol = Math.round(134 + lit * 110);
-            ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${(0.88 * s.alpha).toFixed(3)})`;
-            ctx.fill();
-
-            // Internal fractured frost highlight ridge along vertical side wall
-            ctx.strokeStyle = `rgba(220, 246, 255, ${((0.28 + lit * 0.45) * s.alpha).toFixed(3)})`;
-            ctx.lineWidth = 1.05;
-            ctx.stroke();
-          }
-
-          // 2. Render textured top ice surface cleanly aligned with the 3D side walls
-          ctx.save();
-          ctx.translate(s.cx, s.cy);
-          ctx.scale(1, tiltY);
-          ctx.rotate(s.rot);
-
-          ctx.beginPath();
-          ctx.moveTo(s.pts[0].dx, s.pts[0].dy);
-          for (let k = 1; k < n; k++) {
-            ctx.lineTo(s.pts[k].dx, s.pts[k].dy);
-          }
-          ctx.closePath();
-
-          ctx.save();
-          ctx.clip();
-          ctx.globalAlpha = s.alpha;
-          ctx.drawImage(
-            iceTexture,
-            s.sx,
-            s.sy,
-            s.sw,
-            s.sh,
-            s.destX,
-            s.destY,
-            s.sw,
-            s.sh
+        // Flash bright frosty radial burst in the very first 140ms as center punches open
+        if (shatterElapsed < 180) {
+          const burstAlpha = (1 - shatterElapsed / 180) * 0.45;
+          const bGrad = ctx.createRadialGradient(
+            cxScreen,
+            cyScreen,
+            0,
+            cxScreen,
+            cyScreen,
+            Math.min(width, height) * 0.42
           );
-          if (glint > 0.05) {
-            ctx.fillStyle = `rgba(255, 255, 255, ${(glint * 0.4).toFixed(3)})`;
-            ctx.fillRect(s.destX, s.destY, s.sw, s.sh);
-          }
-          ctx.restore();
-
-          // Jagged frosty rim bevel separating top slab from thick ice wall
-          ctx.strokeStyle = `rgba(242, 252, 255, ${((0.82 + glint * 0.18) * s.alpha).toFixed(3)})`;
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-
-          ctx.restore();
+          bGrad.addColorStop(0, `rgba(235, 254, 255, ${burstAlpha.toFixed(3)})`);
+          bGrad.addColorStop(1, 'rgba(130, 230, 242, 0)');
+          ctx.fillStyle = bGrad;
+          ctx.fillRect(0, 0, width, height);
         }
 
-        // Batch render falling ice powder & fractured frost chips
-        for (let i = dust.length - 1; i >= 0; i--) {
-          const p = dust[i];
-          p.x += p.vx * dt;
-          p.y += p.vy * dt;
-          p.vy += 0.14 * dt;
-          p.alpha -= 0.017 * dt;
-          if (p.alpha <= 0.02 || p.y > height + 30) {
-            dust.splice(i, 1);
+        // Update all Voronoi ice blocks (unbroken outer wall stays locked until radial breach wave reaches it!)
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+
+          if (!b.broken) {
+            if (shatterElapsed >= b.breakDelay) {
+              b.broken = true;
+            } else {
+              // Outer wall blocks tilt slightly & heave open right before their ring detaches
+              const preFrac = Math.max(0, (shatterElapsed - (b.breakDelay - 140)) / 140);
+              if (preFrac > 0) {
+                b.rx = Math.sin(b.outAngle) * preFrac * 0.22;
+                b.ry = -Math.cos(b.outAngle) * preFrac * 0.22;
+                b.worldZ = b.halfD - preFrac * 8;
+              }
+            }
+          }
+
+          if (b.broken) {
+            b.worldX += b.vx * dt;
+            b.worldY += b.vy * dt;
+            b.worldZ += b.vz * dt;
+            b.vy += 0.22 * dt; // Subtle gravity pull while blasting radially/forward
+            b.vx *= Math.pow(0.996, dt);
+            b.rx += b.vrx * dt;
+            b.ry += b.vry * dt;
+            b.rz += b.vrz * dt;
+
+            // Fade smoothly before flying past the camera plane or late in shatter
+            if (b.worldZ < -focalLength * 0.48 || shatterElapsed > 1250) {
+              b.alpha = Math.max(0, b.alpha - 0.032 * dt);
+            }
           }
         }
-        if (dust.length > 0) {
+
+        // Sort blocks back-to-front by worldZ so foreground 3D chunks flying toward viewer render cleanly over outer wall
+        const renderOrder = [...blocks].sort((a, b) => b.worldZ - a.worldZ);
+
+        let anyVisible = false;
+        for (let i = 0; i < renderOrder.length; i++) {
+          const b = renderOrder[i];
+          if (b.alpha <= 0.01 || b.worldZ < -focalLength * 0.72) continue;
+
+          // Skip blocks already projected way outside screen bounds
+          const scale = focalLength / Math.max(25, focalLength + b.worldZ);
+          const estX = cxScreen + b.worldX * scale;
+          const estY = cyScreen + b.worldY * scale;
+          const margin = 380 * scale;
+          if (estX < -margin || estX > width + margin || estY < -margin || estY > height + margin) {
+            continue;
+          }
+
           anyVisible = true;
-          ctx.fillStyle = 'rgba(248, 253, 255, 0.88)';
-          ctx.beginPath();
-          for (let i = 0; i < dust.length; i++) {
-            const p = dust[i];
-            if (!p.isTeal) {
-              ctx.moveTo(p.x + p.r, p.y);
-              ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-            }
-          }
-          ctx.fill();
-
-          ctx.fillStyle = 'rgba(130, 202, 222, 0.76)';
-          ctx.beginPath();
-          for (let i = 0; i < dust.length; i++) {
-            const p = dust[i];
-            if (p.isTeal) {
-              ctx.moveTo(p.x + p.r, p.y);
-              ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-            }
-          }
-          ctx.fill();
+          draw3DBlock(b, cxScreen, cyScreen);
         }
 
-        if (!anyVisible || shatterElapsed >= SHATTER_DURATION_MS) {
+        // Render flying sharp 3D ice splinters blasting out of center aperture
+        for (let i = chips.length - 1; i >= 0; i--) {
+          const c = chips[i];
+          c.x += c.vx * dt;
+          c.y += c.vy * dt;
+          c.vy += 0.24 * dt;
+          c.rot += c.vr * dt;
+          c.alpha -= 0.015 * dt;
+          if (c.alpha <= 0.02 || c.x < -40 || c.x > width + 40 || c.y > height + 40) {
+            chips.splice(i, 1);
+            continue;
+          }
+          anyVisible = true;
+          ctx.save();
+          ctx.translate(c.x, c.y);
+          ctx.rotate(c.rot);
+          ctx.fillStyle = c.isBright
+            ? `rgba(218, 253, 255, ${c.alpha.toFixed(2)})`
+            : `rgba(88, 206, 222, ${c.alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.moveTo(-c.size, -c.size * 0.5);
+          ctx.lineTo(c.size, -c.size * 0.2);
+          ctx.lineTo(c.size * 0.4, c.size);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        if (!anyVisible || shatterElapsed >= SHATTER_TOTAL_MS) {
           cancelAnimationFrame(animId);
           if (onCompleteRef.current) onCompleteRef.current();
           return;
@@ -1062,7 +858,7 @@ export default function IceFreezeIntro({ onShatterStart, onComplete }) {
       <canvas ref={canvasRef} className="block w-full h-full" />
 
       {phase === 'frozen' && showAudioHint && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-slate-900/65 border border-sky-100/50 backdrop-blur-md text-[10px] font-mono tracking-wider uppercase text-sky-50 shadow-lg pointer-events-none animate-pulse">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-slate-900/65 border border-cyan-100/50 backdrop-blur-md text-[10px] font-mono tracking-wider uppercase text-cyan-50 shadow-lg pointer-events-none animate-pulse">
           Ovoz uchun ekranni bosing // Muzlamoqda
         </div>
       )}
