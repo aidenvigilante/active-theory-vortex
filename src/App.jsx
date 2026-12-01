@@ -7,6 +7,7 @@ import ProjectShowcase from './components/ProjectShowcase';
 import TechArchitecture from './components/TechArchitecture';
 import CaseStudyModal from './components/CaseStudyModal';
 import FooterHUD from './components/FooterHUD';
+import IceFreezeIntro from './components/IceFreezeIntro';
 import { audioEngine } from './utils/audioEngine';
 
 export default function App() {
@@ -16,6 +17,19 @@ export default function App() {
   const [activeSection, setActiveSection] = useState('hero');
   const [cursorHovered, setCursorHovered] = useState(false);
   const [cursorLabel, setCursorLabel] = useState('');
+  const [showIceIntro, setShowIceIntro] = useState(true);
+  const [isScreenFrozen, setIsScreenFrozen] = useState(true);
+
+  useEffect(() => {
+    if (isScreenFrozen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isScreenFrozen]);
 
   // Track active section on scroll
   useEffect(() => {
@@ -65,12 +79,21 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen bg-[#050508] text-white selection:bg-[#00f3ff] selection:text-black font-mono">
+      {/* 0. Natural Ice Freeze & Shatter Intro Overlay */}
+      {showIceIntro && (
+        <IceFreezeIntro
+          onShatterStart={() => setIsScreenFrozen(false)}
+          onComplete={() => setShowIceIntro(false)}
+        />
+      )}
+
       {/* 1. Custom Interactive Cursor */}
       <CustomCursor isHovered={cursorHovered} hoverLabel={cursorLabel} />
 
       {/* 2. Fullscreen Interactive WebGL Particle Vortex */}
       <VortexCanvas
         activeTheme={activeTheme}
+        isFrozen={isScreenFrozen}
         onCanvasClick={() => {
           audioEngine.playThud();
         }}

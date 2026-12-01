@@ -34,9 +34,18 @@ const THEME_COLORS = {
   }
 };
 
-export default function VortexCanvas({ activeTheme = 'default', onCanvasClick }) {
+export default function VortexCanvas({ activeTheme = 'default', onCanvasClick, isFrozen = false }) {
   const mountRef = useRef(null);
   const themeRef = useRef(activeTheme);
+  const frozenRef = useRef(isFrozen);
+  const burstTriggerRef = useRef(false);
+
+  useEffect(() => {
+    if (frozenRef.current && !isFrozen) {
+      burstTriggerRef.current = true;
+    }
+    frozenRef.current = isFrozen;
+  }, [isFrozen]);
 
   useEffect(() => {
     themeRef.current = activeTheme;
@@ -243,13 +252,37 @@ export default function VortexCanvas({ activeTheme = 'default', onCanvasClick })
     // 5. Animation Loop
     let animId = 0;
     let clock = new THREE.Clock();
+    let elapsed = 0;
+    let renderedFrozenFrame = false;
 
     const targetColor1 = new THREE.Color();
     const targetColor2 = new THREE.Color();
 
     const animate = () => {
-      const delta = clock.getDelta();
-      const elapsed = clock.getElapsedTime();
+      const delta = Math.min(0.05, clock.getDelta());
+
+      if (burstTriggerRef.current) {
+        burstTriggerRef.current = false;
+        shockwaves.push({
+          x: 0,
+          y: 0,
+          radius: 0,
+          maxRadius: 210,
+          strength: 34,
+          speed: 5.5
+        });
+      }
+
+      if (frozenRef.current && renderedFrozenFrame) {
+        animId = requestAnimationFrame(animate);
+        return;
+      }
+
+      if (!frozenRef.current) {
+        elapsed += delta;
+      } else {
+        renderedFrozenFrame = true;
+      }
 
       // Smooth mouse damping
       mouse.x += (mouse.targetX - mouse.x) * 0.06;
